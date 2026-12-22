@@ -1,0 +1,294 @@
+name: Rebuild index
+
+# Builds the ByteSearch index of the GTNH pack and publishes it as the latest release of this repository (README.md).
+#   daily:   full build from a daily pack, started by DreamAssemblerXXL's daily-modpack-build.yml.
+#   release: adds a newer mod release to the latest index (update-index), started by release-tags.yml.
+# Inputs are only read through env and are checked by index_state.py before anything uses them.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "daily: full build from a daily pack. release: add a newer mod release to the latest index."
+        type: choice
+        options: [daily, release]
+        required: true
+      daily_tag:
+        description: "daily: GTNH-Daily-Builds release tag, e.g. daily-2026-12-22+1234"
+        required: false
+      daily_run_number:
+        description: "daily: run number of the daily build"
+        required: false
+      daily_run_id:
+        description: "daily: run id of the daily build"
+        required: false
+      daxxl_sha:
+        description: "daily: DreamAssemblerXXL commit pushed by the daily build"
+        required: false
+      repository:
+        description: "release: mod repository, e.g. GTNewHorizons/GTNHLib"
+        required: false
+      tag:
+        description: "release: release tag, e.g. 0.6.40"
+        required: false
+
+# One run at a time, every run kept. Queued runs may execute in any order; the planning steps don't depend on it.
+concurrency:
+  group: bytesearch-index
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: write
+
+env:
+  BYTESEARCH_REPOSITORY: GTNewHorizons/ByteSearch
+  BYTESEARCH_VERSION: ${{ vars.BYTESEARCH_VERSION }}
+  BYTESEARCH_SHA256: ${{ vars.BYTESEARCH_SHA256 }}
+  DAILY_REPOSITORY: GTNewHorizons/GTNH-Daily-Builds
+  DAXXL_REPOSITORY: GTNewHorizons/DreamAssemblerXXL
+  KEEP_RELEASES: 5
+  INPUT_MODE: ${{ inputs.mode }}
+  INPUT_DAILY_TAG: ${{ inputs.daily_tag }}
+  INPUT_DAILY_RUN_NUMBER: ${{ inputs.daily_run_number }}
+  INPUT_DAILY_RUN_ID: ${{ inputs.daily_run_id }}
+  INPUT_DAXXL_SHA: ${{ inputs.daxxl_sha }}
+  INPUT_REPOSITORY: ${{ inputs.repository }}
+  INPUT_TAG: ${{ inputs.tag }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 index_state.py check-inputs "$INPUT_MODE"
+          if [[ ! "$BYTESEARCH_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ || ! "$BYTESEARCH_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Set the repository variables BYTESEARCH_VERSION and BYTESEARCH_SHA256"
+            exit 1
+          fi
+          work="$RUNNER_TEMP/work"
+          mkdir -p "$work/state" "$work/out" "$work/overrides"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+
+      # Java 26: RetroFuturaGradle needs 25 or later, and ByteSearch reads JDK classes from the running JVM.
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 26
+
+      - name: Download ByteSearch
+        shell: bash
+        run: |
+          set -euo pipefail
+          jar="$WORK/bytesearch.jar"
+          curl -fsSL --retry 3 -o "$jar" \
+            "https://github.com/$BYTESEARCH_REPOSITORY/releases/download/$BYTESEARCH_VERSION/bytesearch-$BYTESEARCH_VERSION-all.jar"
+          echo "$BYTESEARCH_SHA256  $jar" | sha256sum --check --strict
+          echo "BYTESEARCH=$jar" >> "$GITHUB_ENV"
+
+      # The state is the latest release: its index, metadata (which marks the overrides) and gtnh-index.json.
+      - name: Download the current state
+        shell: bash
+        run: |
+          set -euo pipefail
+          if tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> "$WORK/latest.err"); then
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$WORK/state" \
+              -p gtnh.bsindex -p gtnh.metadata.json -p gtnh-index.json -p bytesearch-gtnh.json
+            echo "Current index: $tag"
+          elif grep -q "HTTP 404" "$WORK/latest.err"; then
+            echo "No index release yet"
+          else
+            cat "$WORK/latest.err" >&2
+            exit 1
+          fi
+
+      - name: Plan
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$INPUT_MODE" == daily ]]; then
+            python3 index_state.py plan-daily --state "$WORK/state" --out "$WORK/plan.json"
+          else
+            # Fails if the release doesn't exist, so only real releases are ever downloaded.
+            gh api "repos/$INPUT_REPOSITORY/releases/tags/$INPUT_TAG" > "$WORK/release.json"
+            python3 index_state.py plan-release --state "$WORK/state" --release "$WORK/release.json" \
+              --bytesearch-version "$BYTESEARCH_VERSION" --out "$WORK/plan.json"
+          fi
+          cat "$WORK/plan.json"
+          publish=$(jq -r .publish "$WORK/plan.json")
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "build=$(jq -r .build "$WORK/plan.json")" >> "$GITHUB_OUTPUT"
+          if [[ "$publish" != true ]]; then
+            reason=$(jq -r .reason "$WORK/plan.json")
+            echo "::notice::Nothing to publish: $reason"
+            echo "Nothing to publish: $reason" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Full build (daily mode, or a release run after a ByteSearch upgrade): platform classes + the daily's mods.
+
+      # Minecraft + Forge never change, so the platform jars are built once and kept in the cache, never published.
+      - name: Restore platform classes
+        id: platform-cache
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.build == 'full'
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/platform
+          key: bytesearch-platform-${{ hashFiles('platform/**') }}
+
+      - name: Set up Gradle
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.build == 'full' && steps.platform-cache.outputs.cache-hit != 'true'
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: 9.4.0
+          cache-disabled: true
+
+      - name: Build platform classes
+        id: platform-build
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.build == 'full' && steps.platform-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon -p platform platformJars
+          mkdir -p "$RUNNER_TEMP/platform"
+          cp platform/build/platform/*.jar "$RUNNER_TEMP/platform/"
+          rm -rf platform/build platform/.gradle
+
+      # Reuse the restore key: hashing platform/ again after Gradle ran in it could include files the build left there.
+      - name: Save platform classes
+        if: steps.platform-build.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/platform
+          key: ${{ steps.platform-cache.outputs.cache-primary-key }}
+
+      - name: Build the index of the daily
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.build == 'full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          daily_tag=$(jq -r .daily.tag "$WORK/plan.json")
+          run_number=$(jq -r .daily.runNumber "$WORK/plan.json")
+          daxxl_sha=$(jq -r .daily.daxxlSha "$WORK/plan.json")
+          if [[ ! "$daily_tag" =~ ^daily-[0-9]{4}-[0-9]{2}-[0-9]{2}\+[0-9]+$ || ! "$run_number" =~ ^[0-9]+$ || ! "$daxxl_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid daily in the plan: $daily_tag #$run_number $daxxl_sha"
+            exit 1
+          fi
+
+          gh release download "$daily_tag" -R "$DAILY_REPOSITORY" -D "$WORK/daily" \
+            -p '*-mmcprism-java17-26.zip' -p '*-manifest.json.zip'
+          unzip -q "$WORK"/daily/*-mmcprism-java17-26.zip '*/.minecraft/mods/*' -d "$WORK/pack"
+          mods_dir=$(find "$WORK/pack" -type d -path '*/.minecraft/mods' -print -quit)
+          if [[ -z "$mods_dir" ]]; then
+            echo "::error::No .minecraft/mods folder in the Prism zip of $daily_tag"
+            exit 1
+          fi
+          unzip -p "$WORK"/daily/*-manifest.json.zip daily.json > "$WORK/daily.json"
+          curl -fsSL --retry 3 -o "$WORK/gtnh-assets.json" \
+            "https://raw.githubusercontent.com/$DAXXL_REPOSITORY/$daxxl_sha/gtnh-assets.json"
+
+          python3 make-metadata.py --manifest "$WORK/daily.json" --assets "$WORK/gtnh-assets.json" \
+            --side CLIENT_JAVA9 --run-number "$run_number" --out "$WORK/base.metadata.json"
+          # dir/** also covers subfolders such as mods/1.7.10/.
+          java -jar "$BYTESEARCH" index \
+            --classpath "$mods_dir/**" \
+            --platform "$RUNNER_TEMP/platform" \
+            --metadata "$WORK/base.metadata.json" \
+            --config bytesearch-gtnh.json \
+            --out "$WORK/base.bsindex"
+          cp bytesearch-gtnh.json "$WORK/out/"
+          rm -rf "$WORK/daily" "$WORK/pack"
+
+          python3 index_state.py carry-overrides --plan "$WORK/plan.json" --base-metadata "$WORK/base.metadata.json"
+
+      - name: Use the current index as the base
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.build == 'incremental'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$WORK/state/gtnh.bsindex" "$WORK/base.bsindex"
+          cp "$WORK/state/gtnh.metadata.json" "$WORK/base.metadata.json"
+          cp "$WORK/state/bytesearch-gtnh.json" "$WORK/out/"
+
+      - name: Apply newer mod releases
+        if: steps.plan.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          overrides=()
+          jars=()
+          while IFS=$'\t' read -r mod tag; do
+            if [[ ! "$mod" =~ ^[A-Za-z0-9_.-]+$ || ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.+-]*$ ]]; then
+              echo "::error::Invalid override in the plan: $mod $tag"
+              exit 1
+            fi
+            gh api "repos/GTNewHorizons/$mod/releases/tags/$tag" > "$WORK/override-release.json"
+            asset=$(python3 index_state.py pick-asset "$WORK/override-release.json")
+            asset_id=${asset%%$'\t'*}
+            file=${asset#*$'\t'}
+            gh api "repos/GTNewHorizons/$mod/releases/assets/$asset_id" -H "Accept: application/octet-stream" \
+              > "$WORK/overrides/$file"
+            echo "$mod $tag: $file"
+            overrides+=(--override "$mod=$tag:$file")
+            jars+=("$WORK/overrides/$file")
+          done < <(jq -r '.overrides[] | [.mod, .tag] | @tsv' "$WORK/plan.json")
+
+          python3 make-metadata.py --from "$WORK/base.metadata.json" "${overrides[@]}" --out "$WORK/out/gtnh.metadata.json"
+          if (( ${#jars[@]} > 0 )); then
+            java -jar "$BYTESEARCH" update-index --index "$WORK/base.bsindex" --new "${jars[@]}" \
+              --metadata "$WORK/out/gtnh.metadata.json" --out "$WORK/out/gtnh.bsindex"
+          else
+            mv "$WORK/base.bsindex" "$WORK/out/gtnh.bsindex"
+          fi
+
+      - name: Write gtnh-index.json
+        if: steps.plan.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -jar "$BYTESEARCH" index-info --json "$WORK/out/gtnh.bsindex" > "$WORK/info.json"
+          python3 index_state.py index-json --info "$WORK/info.json" --plan "$WORK/plan.json" --out "$WORK/out/gtnh-index.json"
+          cat "$WORK/out/gtnh-index.json"
+
+      # A new release under a new tag: PR checks always find an index, and never one that is half uploaded.
+      - name: Publish
+        if: steps.plan.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="index-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          python3 index_state.py notes --plan "$WORK/plan.json" --metadata "$WORK/out/gtnh.metadata.json" > "$WORK/notes.md"
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "$(jq -r .label "$WORK/out/gtnh.metadata.json")" --notes-file "$WORK/notes.md" \
+            "$WORK/out/gtnh.bsindex" "$WORK/out/gtnh-index.json" "$WORK/out/gtnh.metadata.json" \
+            "$WORK/out/bytesearch-gtnh.json"
+          {
+            echo "## Published [$tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag)"
+            echo
+            cat "$WORK/notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The newest releases are kept so PR checks still downloading one don't break.
+      - name: Delete older index releases
+        if: steps.plan.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("^index-[0-9]+-[0-9]+$"))] | sort_by(.createdAt) | reverse
+                  | .[(env.KEEP_RELEASES | tonumber):] | .[].tagName' |
+          while IFS= read -r tag; do
+            echo "Deleting $tag"
+            gh release delete "$tag" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done

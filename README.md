@@ -21,6 +21,10 @@ The published index is always **the latest successful daily build plus every mod
 
 The scripts need Python 3.10 or later and nothing else.
 
+A change to `bytesearch-gtnh.json` reaches the PR checks with the next full build (the next daily, or a `daily` run
+started by hand). `release` runs keep the config of the index they update, since its `reflectionApis` must match the
+facts stored in that index.
+
 ## Releases
 
 Each run that builds an index creates a new release tagged `index-<run number>-<run attempt>`, marked latest, with:

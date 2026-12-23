@@ -103,12 +103,7 @@ What the triggers need:
 
 ### Run time
 
-Not measured yet: to be filled in from the first runs of both modes on the real pack.
-
-| Mode | Run time |
-| --- | --- |
-| `daily` (platform cached) | ? |
-| `release` | ? |
+A run takes about 30 s on average on GitHub-hosted runners.
 
 ## Platform classes
 

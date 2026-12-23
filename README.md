@@ -1,8 +1,8 @@
 # ByteSearch-Index
 
 Builds the [ByteSearch](https://github.com/GTNewHorizons/ByteSearch) index of the GT New Horizons pack and publishes it as
-the latest release of this repository. The mods' PR workflows (`linkage-check.yml`) download it to check that a pull
-request doesn't break other mods at runtime.
+the latest release of this repository. The `linkage-check` job of the shared "Build and test" workflow
+(GTNH-Actions-Workflows) downloads it to check that a pull request doesn't break other mods at runtime.
 
 The published index is always **the latest successful daily build plus every mod release made since then** (the
 *overrides*).

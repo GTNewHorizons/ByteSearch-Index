@@ -279,16 +279,22 @@ jobs:
             cat "$WORK/notes.md"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # The newest releases are kept so PR checks still downloading one don't break.
+      # The newest releases are kept so PR checks still downloading one don't break. They're ordered by the run number and
+      # attempt in their tag: a release's createdAt is the date of its tag's commit, the same for every index release.
       - name: Delete older index releases
         if: steps.plan.outputs.publish == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | test("^index-[0-9]+-[0-9]+$"))] | sort_by(.createdAt) | reverse
-                  | .[(env.KEEP_RELEASES | tonumber):] | .[].tagName' |
+          published="index-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName \
+            --jq '[.[].tagName | capture("^index-(?<run>[0-9]+)-(?<attempt>[0-9]+)$") as $n
+                   | {tag: ., key: [($n.run | tonumber), ($n.attempt | tonumber)]}]
+                  | sort_by(.key) | reverse | .[(env.KEEP_RELEASES | tonumber):] | .[].tag' |
           while IFS= read -r tag; do
+            if [[ "$tag" == "$published" ]]; then
+              continue
+            fi
             echo "Deleting $tag"
             gh release delete "$tag" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes
           done

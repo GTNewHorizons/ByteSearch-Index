@@ -194,6 +194,19 @@ jobs:
             echo "::error::No .minecraft/mods folder in the Prism zip of $daily_tag"
             exit 1
           fi
+
+          # lwjgl3ify's libraries, as the Prism instance puts them on the classpath. Entries with rules are natives.
+          mkdir -p "$WORK/lwjgl3"
+          unzip -qj "$WORK"/daily/*-mmcprism-java17-26.zip '*/libraries/lwjgl3ify-*-forgePatches.jar' -d "$WORK/forge-patches"
+          unzip -p "$WORK"/daily/*-mmcprism-java17-26.zip '*/patches/org.lwjgl3.json' > "$WORK/org.lwjgl3.json"
+          jq -er '.libraries[] | select(.rules == null) | .downloads.artifact | "\(.sha1) \(.url)"' \
+            "$WORK/org.lwjgl3.json" > "$WORK/lwjgl3.txt"
+          while read -r sha1 url; do
+            jar="$WORK/lwjgl3/${url##*/}"
+            curl -fsSL --retry 3 -o "$jar" "$url"
+            echo "$sha1  $jar" | sha1sum --check --strict
+          done < "$WORK/lwjgl3.txt"
+
           unzip -p "$WORK"/daily/*-manifest.json.zip daily.json > "$WORK/daily.json"
           curl -fsSL --retry 3 -o "$WORK/gtnh-assets.json" \
             "https://raw.githubusercontent.com/$DAXXL_REPOSITORY/$daxxl_sha/gtnh-assets.json"
@@ -201,14 +214,16 @@ jobs:
           python3 make-metadata.py --manifest "$WORK/daily.json" --assets "$WORK/gtnh-assets.json" \
             --side CLIENT_JAVA9 --run-number "$run_number" --out "$WORK/base.metadata.json"
           # dir/** also covers subfolders such as mods/1.7.10/.
+          # The first definition of a class wins: forgePatches replaces older libraries (asm, launchwrapper, gson, ...), and
+          # lwjgl 2 comes before lwjgl 3 because most mods are compiled against it (lwjgl3ify redirects them at runtime).
           java -jar "$BYTESEARCH" index \
             --classpath "$mods_dir/**" \
-            --platform "$RUNNER_TEMP/platform" \
+            --platform "$WORK/forge-patches" "$RUNNER_TEMP/platform" "$WORK/lwjgl3" \
             --metadata "$WORK/base.metadata.json" \
             --config bytesearch-gtnh.json \
             --out "$WORK/base.bsindex"
           cp bytesearch-gtnh.json "$WORK/out/"
-          rm -rf "$WORK/daily" "$WORK/pack"
+          rm -rf "$WORK/daily" "$WORK/pack" "$WORK/forge-patches" "$WORK/lwjgl3"
 
           python3 index_state.py carry-overrides --plan "$WORK/plan.json" --base-metadata "$WORK/base.metadata.json"
 

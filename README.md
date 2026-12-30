@@ -58,8 +58,8 @@ tests are indexed. Inputs: `daily_tag` (the `GTNH-Daily-Builds` release), `daily
 
 1. Downloads the pinned ByteSearch jar (checking its SHA-256) and the state.
 2. Builds or restores the platform classes.
-3. Downloads the daily's Java 17-26 Prism zip and manifest zip, extracts the mods folder, and downloads `gtnh-assets.json`
-   at `daxxl_sha`.
+3. Downloads the daily's Java 17-26 Prism zip and manifest zip, extracts the mods folder and lwjgl3ify's libraries (see
+   [Libraries of lwjgl3ify](#libraries-of-lwjgl3ify)), and downloads `gtnh-assets.json` at `daxxl_sha`.
 4. `make-metadata.py --side CLIENT_JAVA9` (only the mods of that pack variant), then `bytesearch index`.
 5. Carries over the overrides of the state that are still newer than the daily's version of their mod (releases made while
    the daily was built and tested), the same way as in `release` mode.
@@ -137,6 +137,17 @@ changes. Minecraft classes are never published.
 
 To build the platform locally (Java 25 or later, RFG needs it): `gradle -p platform platformJars` with Gradle 9.4.
 
+### Libraries of lwjgl3ify
+
+The Java 17-26 pack runs with more libraries than Minecraft and Forge ship. They change with the lwjgl3ify version, so they
+are taken from the daily's Prism zip in every full build and aren't part of the cached platform:
+
+- `libraries/lwjgl3ify-<version>-forgePatches.jar`: RetroFuturaBootstrap (replaces launchwrapper), ASM 9, newer gson and Apache
+  Commons, JAXB, Nashorn, ...
+- the lwjgl 3 jars listed in `patches/org.lwjgl3.json`, downloaded from the URLs in that file (checksums are verified).
+
+ByteSearch uses the first definition of a class, so the order is `forgePatches`, the platform classes, then lwjgl 3.
+
 ## Copied rules
 
 These must behave exactly like DreamAssemblerXXL. If they change there, change them here too.
@@ -157,4 +168,6 @@ These must behave exactly like DreamAssemblerXXL. If they change there, change t
 - Access transformers of mods aren't applied to the platform, so a mod that relies on its own access transformer to reach a
   private Minecraft member shows up as `ILLEGAL_ACCESS` in a whole-pack check (`--all`). PR checks compare the PR jar
   against the base version, so such findings are only reported when the PR adds new ones.
-- The platform has lwjgl 2 (what mods are compiled against), although the Java 17-26 pack runs lwjgl3ify.
+- lwjgl 2 and lwjgl 3 share class names (`org.lwjgl.opengl.GL11`, ...). The platform has both, but shared classes resolve to
+  lwjgl 2, which most mods are compiled against. References to lwjgl 3-only members of those classes (mainly in lwjgl3ify
+  and Angelica) show up as missing in a whole-pack check (`--all`).

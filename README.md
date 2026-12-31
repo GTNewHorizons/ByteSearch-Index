@@ -12,7 +12,7 @@ The published index is always **the latest successful daily build plus every mod
 | File | Purpose |
 | --- | --- |
 | `.github/workflows/rebuild-index.yml` | The workflow that builds and publishes the index. |
-| `make-metadata.py` | Writes the ByteSearch metadata file (mod names, versions, source links) of a daily from `daily.json` and `gtnh-assets.json`, and applies overrides to one. |
+| `make-metadata.py` | Writes the ByteSearch metadata file (mod names, versions, source links) of a daily from `daily.json` and DreamAssemblerXXL's `catalog/`, and applies overrides to one. |
 | `index_state.py` | The workflow's planning steps: input checks, which overrides to apply, the jar of a release, `gtnh-index.json` and the release notes. |
 | `gtnh_rules.py` | Rules copied from DreamAssemblerXXL (see [Copied rules](#copied-rules)). |
 | `bytesearch-gtnh.json` | ByteSearch config: Forge's reflection helpers (`ReflectionHelper`, `ObfuscationReflectionHelper`). Published with each index and used by the PR checks. |
@@ -54,12 +54,12 @@ queued run kept). It has two modes.
 
 Started by DreamAssemblerXXL's `daily-modpack-build.yml` at the end of its `upload` job, so only dailies that passed their
 tests are indexed. Inputs: `daily_tag` (the `GTNH-Daily-Builds` release), `daily_run_number`, `daily_run_id` and
-`daxxl_sha` (the commit the daily pushed, with its `daily.json` and `gtnh-assets.json`).
+`daxxl_sha` (the commit the daily pushed, with its `daily.json` and `catalog/`).
 
 1. Downloads the pinned ByteSearch jar (checking its SHA-256) and the state.
 2. Builds or restores the platform classes.
 3. Downloads the daily's Java 17-26 Prism zip and manifest zip, extracts the mods folder and lwjgl3ify's libraries (see
-   [Libraries of lwjgl3ify](#libraries-of-lwjgl3ify)), and downloads `gtnh-assets.json` at `daxxl_sha`.
+   [Libraries of lwjgl3ify](#libraries-of-lwjgl3ify)), and downloads DreamAssemblerXXL's `catalog/` at `daxxl_sha`.
 4. `make-metadata.py --side CLIENT_JAVA9` (only the mods of that pack variant), then `bytesearch index`.
 5. Carries over the overrides of the state that are still newer than the daily's version of their mod (releases made while
    the daily was built and tested), the same way as in `release` mode.
@@ -156,6 +156,7 @@ These must behave exactly like DreamAssemblerXXL. If they change there, change t
 | --- | --- | --- |
 | Mods of a pack variant | `gtnh_rules.PACK_SIDES` | `daxxl.defs.Side.valid_mod_sides` |
 | File names of mod jars in the pack | `gtnh_rules.sanitize_filename` | `daxxl.assembler.downloader.sanitize` |
+| Which mods come from GitHub | `gtnh_rules.is_github` | `GTNHModInfo.is_github` in `daxxl/models/mod_info.py` |
 | Version order | `gtnh_rules.legacy_version_key` | `LegacyVersion` (`packaging_legacy`) |
 | The mod jar of a release | `gtnh_rules.main_asset` | `get_asset` in `daxxl/models/gtnh_version.py` |
 

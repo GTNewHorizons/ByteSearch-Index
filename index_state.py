@@ -143,7 +143,10 @@ def carry_overrides(plan: dict[str, Any], base_metadata: Path) -> dict[str, Any]
 
 def pick_asset(release: Path) -> None:
     data = read_json(release)
-    asset = main_asset(data)
+    try:
+        asset = main_asset(data)
+    except ValueError as e:
+        fail(str(e))
     if asset is None:
         fail(f"release {data.get('tag_name')} has no mod jar")
     print(f"{asset['id']}\t{sanitize_filename(asset['name'])}")

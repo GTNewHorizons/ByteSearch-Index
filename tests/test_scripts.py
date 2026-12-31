@@ -7,36 +7,39 @@ from pathlib import Path
 from unittest import mock
 
 import index_state
-from gtnh_rules import is_newer, legacy_version_key, main_asset, sanitize_filename
+from gtnh_rules import is_github, is_newer, legacy_version_key, main_asset, sanitize_filename
 
 _spec = importlib.util.spec_from_file_location("make_metadata", Path(__file__).parent.parent / "make-metadata.py")
 make_metadata = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(make_metadata)
 
 MANIFEST = {
+    "schema_version": 2,
     "version": "daily",
     "config": "2.10.0-nightly-2026-12-11",
-    "github_mods": {
-        "GTNHLib": {"version": "0.6.39", "side": "BOTH"},
-        "ServerOnly": {"version": "1.0", "side": "SERVER"},
-        "Lwjgl3ify": {"version": "2.1", "side": "CLIENT_JAVA9"},
-        "PrivateMod": {"version": "1.0", "side": "BOTH"},
-        "Unknown": {"version": "1.0", "side": "BOTH"},
+    "mods": {
+        "gtnhlib": {"version_tag": "0.6.39", "side": "BOTH"},
+        "server-only": {"version_tag": "1.0", "side": "SERVER"},
+        "lwjgl3ify": {"version_tag": "2.1", "side": "CLIENT_JAVA9"},
+        "private-mod": {"version_tag": "1.0", "side": "BOTH"},
+        "unknown": {"version_tag": "1.0", "side": "BOTH"},
+        "baubles": {"version_tag": "1.0.1.10", "side": "BOTH"},
     },
-    "external_mods": {"Baubles": {"version": "1.0.1.10", "side": "BOTH"}},
 }
-ASSETS = {
-    "mods": [
-        {"name": "GTNHLib", "repo_url": "https://github.com/GTNewHorizons/GTNHLib",
-         "versions": [{"version_tag": "0.6.39", "filename": "gtnhlib-0.6.39.jar"}]},
-        {"name": "ServerOnly", "versions": [{"version_tag": "1.0", "filename": "server.jar"}]},
-        {"name": "Lwjgl3ify", "repo_url": "https://github.com/GTNewHorizons/lwjgl3ify",
-         "versions": [{"version_tag": "2.1", "filename": "lwjgl3ify-2.1.jar"}]},
-        {"name": "PrivateMod", "private": True, "repo_url": "https://github.com/GTNewHorizons/PrivateMod",
-         "versions": [{"version_tag": "1.0", "filename": "private:1.0.jar"}]},
-        {"name": "Baubles", "source": "curse", "repo_url": "https://github.com/Azanor/Baubles",
-         "versions": [{"version_tag": "1.0.1.10", "filename": "Baubles-1.0.1.10.jar"}]},
-    ]
+CATALOG = {
+    "gtnhlib": {"name": "GTNHLib", "legacy_section": "github_mods", "repo_url": "https://github.com/GTNewHorizons/GTNHLib",
+                "versions": [{"version_tag": "0.6.39", "filename": "gtnhlib-0.6.39.jar", "origin": {"type": "github"}}]},
+    "server-only": {"name": "ServerOnly", "legacy_section": "github_mods",
+                    "versions": [{"version_tag": "1.0", "filename": "server.jar", "origin": {}}]},
+    "lwjgl3ify": {"name": "Lwjgl3ify", "legacy_section": "github_mods",
+                  "repo_url": "https://github.com/GTNewHorizons/lwjgl3ify",
+                  "versions": [{"version_tag": "2.1", "filename": "lwjgl3ify-2.1.jar", "origin": {}}]},
+    "private-mod": {"name": "PrivateMod", "legacy_section": "github_mods", "private": True,
+                    "repo_url": "https://github.com/GTNewHorizons/PrivateMod",
+                    "versions": [{"version_tag": "1.0", "filename": "private:1.0.jar", "origin": {}}]},
+    "baubles": {"name": "Baubles", "legacy_section": "external_mods", "repo_url": "https://github.com/Azanor/Baubles",
+                "versions": [{"version_tag": "1.0.1.10", "filename": "Baubles-1.0.1.10.jar",
+                              "origin": {"type": "curseforge"}}]},
 }
 
 
@@ -57,9 +60,23 @@ class RulesTest(unittest.TestCase):
             {"id": 1, "name": "mod-1.0.jar"}, {"id": 2, "name": "mod-1.0-dev.jar"},
             {"id": 3, "name": "mod-1.0-sources.jar"}, {"id": 4, "name": "mod-1.0-api.jar"},
             {"id": 5, "name": "version.json"}, {"id": 6, "name": "mod-1.0-multimc.zip"},
-            {"id": 7, "name": "mod-1.0-forgePatches.jar"}]}
+            {"id": 7, "name": "mod-1.0-forgePatches.jar"}, {"id": 8, "name": "mod-1.0-dev-preshadow.jar"},
+            {"id": 9, "name": "mod-1.0-predowngrade.jar"}, {"id": 10, "name": "mod-1.0-deobf.jar"},
+            {"id": 11, "name": "mod-1.0-lib.jar"}, {"id": 12, "name": "mod-1.0-src.jar"}]}
         self.assertEqual(1, main_asset(release)["id"])
         self.assertIsNone(main_asset({"tag_name": "1.0", "assets": [{"id": 2, "name": "mod-1.0-dev.jar"}]}))
+
+    def test_a_release_with_several_mod_jars_is_an_error(self):
+        release = {"tag_name": "1.0", "assets": [{"id": 1, "name": "mod-1.0.jar"}, {"id": 2, "name": "other-1.0.jar"}]}
+        with self.assertRaisesRegex(ValueError, "mod-1.0.jar, other-1.0.jar"):
+            main_asset(release)
+
+    def test_github_mods_are_recognized_like_the_assembler(self):
+        tracking = {"type": "github", "repo": "GTNewHorizons/GTNHLib"}
+        self.assertTrue(is_github({"legacy_section": "github_mods", "auto_update": None}))
+        self.assertFalse(is_github({"legacy_section": "external_mods", "auto_update": tracking}))
+        self.assertTrue(is_github({"auto_update": tracking}))
+        self.assertFalse(is_github({"auto_update": None}))
 
     def test_main_asset_of_a_dev_tag_ignores_the_first_dev(self):
         release = {"tag_name": "1.0-dev", "assets": [
@@ -73,7 +90,7 @@ class RulesTest(unittest.TestCase):
 class MakeMetadataTest(unittest.TestCase):
 
     def metadata(self):
-        return make_metadata.build_metadata(MANIFEST, ASSETS, "1234", "CLIENT_JAVA9")
+        return make_metadata.build_metadata(MANIFEST, CATALOG, "1234", "CLIENT_JAVA9")
 
     def test_daily_metadata(self):
         metadata = self.metadata()
@@ -86,9 +103,35 @@ class MakeMetadataTest(unittest.TestCase):
         self.assertNotIn("sourceUrlTemplate", artifacts["PrivateMod"])
         self.assertNotIn("sourceUrlTemplate", artifacts["Baubles"])
         self.assertEqual("private_1.0.jar", artifacts["PrivateMod"]["file"])
-        self.assertEqual({"side": "BOTH", "source": "curse"}, artifacts["Baubles"]["attributes"])
-        self.assertEqual([{"name": "Unknown", "version": "1.0", "reason": "not in gtnh-assets.json"}],
+        self.assertEqual({"side": "BOTH", "source": "curseforge"}, artifacts["Baubles"]["attributes"])
+        self.assertEqual([{"name": "unknown", "version": "1.0", "reason": "not in the catalog"}],
                          metadata["missing"])
+
+    def write_catalog(self, schema_version=2):
+        directory = Path(tempfile.mkdtemp())
+        for folder in ("mods", "state", "versions"):
+            (directory / folder).mkdir()
+        index_state.write_json(directory / "format.json", {"schema_version": schema_version})
+        index_state.write_json(directory / "mods" / "gtnhlib.json", {"name": "GTNHLib"})
+        index_state.write_json(directory / "state" / "gtnhlib.json", {"private": True})
+        versions = [{"version_tag": "0.6.38", "changelog": "a\u2028b"}, {"version_tag": "0.6.39"}]
+        (directory / "versions" / "gtnhlib.jsonl").write_text(
+            "".join(json.dumps(v, ensure_ascii=False) + "\n" for v in versions), encoding="utf-8")
+        return directory, versions
+
+    def test_catalog_entries_are_merged_from_their_files(self):
+        directory, versions = self.write_catalog()
+        self.assertEqual({"gtnhlib": {"name": "GTNHLib", "private": True, "versions": versions}},
+                         make_metadata.load_catalog(directory, ["gtnhlib", "unknown"]))
+
+    def test_other_schemas_are_an_error(self):
+        directory, _ = self.write_catalog(schema_version=3)
+        with self.assertRaisesRegex(ValueError, "unsupported schema 3"):
+            make_metadata.load_catalog(directory, ["gtnhlib"])
+        manifest = directory / "daily.json"
+        index_state.write_json(manifest, {"version": "daily", "github_mods": {}})
+        with self.assertRaisesRegex(ValueError, "unsupported schema None"):
+            make_metadata.load_manifest(manifest)
 
     def test_overrides_replace_entries_and_are_counted_in_the_label(self):
         metadata = make_metadata.apply_overrides(self.metadata(), [("GTNHLib", "0.6.40", "gtnhlib-0.6.40.jar")])
@@ -120,7 +163,7 @@ class IndexStateTest(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.state = self.dir / "state"
         self.state.mkdir()
-        metadata = make_metadata.apply_overrides(make_metadata.build_metadata(MANIFEST, ASSETS, "1234", "CLIENT_JAVA9"),
+        metadata = make_metadata.apply_overrides(make_metadata.build_metadata(MANIFEST, CATALOG, "1234", "CLIENT_JAVA9"),
                                                  [("Lwjgl3ify", "2.2", "lwjgl3ify-2.2.jar")])
         index_state.write_json(self.state / "gtnh.metadata.json", metadata)
         self.daily = {"tag": "daily-2026-12-22+1234", "runNumber": 1234, "runId": 99,

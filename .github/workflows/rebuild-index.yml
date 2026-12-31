@@ -208,10 +208,11 @@ jobs:
           done < "$WORK/lwjgl3.txt"
 
           unzip -p "$WORK"/daily/*-manifest.json.zip daily.json > "$WORK/daily.json"
-          curl -fsSL --retry 3 -o "$WORK/gtnh-assets.json" \
-            "https://raw.githubusercontent.com/$DAXXL_REPOSITORY/$daxxl_sha/gtnh-assets.json"
+          mkdir -p "$WORK/daxxl"
+          curl -fsSL --retry 3 -o "$WORK/daxxl.tar.gz" "https://github.com/$DAXXL_REPOSITORY/archive/$daxxl_sha.tar.gz"
+          tar -xzf "$WORK/daxxl.tar.gz" -C "$WORK/daxxl" --strip-components=1 --wildcards '*/catalog/*'
 
-          python3 make-metadata.py --manifest "$WORK/daily.json" --assets "$WORK/gtnh-assets.json" \
+          python3 make-metadata.py --manifest "$WORK/daily.json" --catalog "$WORK/daxxl/catalog" \
             --side CLIENT_JAVA9 --run-number "$run_number" --out "$WORK/base.metadata.json"
           # dir/** also covers subfolders such as mods/1.7.10/.
           # The first definition of a class wins: forgePatches replaces older libraries (asm, launchwrapper, gson, ...), and
@@ -223,7 +224,7 @@ jobs:
             --config bytesearch-gtnh.json \
             --out "$WORK/base.bsindex"
           cp bytesearch-gtnh.json "$WORK/out/"
-          rm -rf "$WORK/daily" "$WORK/pack" "$WORK/forge-patches" "$WORK/lwjgl3"
+          rm -rf "$WORK/daily" "$WORK/pack" "$WORK/forge-patches" "$WORK/lwjgl3" "$WORK/daxxl" "$WORK/daxxl.tar.gz"
 
           python3 index_state.py carry-overrides --plan "$WORK/plan.json" --base-metadata "$WORK/base.metadata.json"
 

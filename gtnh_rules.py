@@ -23,12 +23,20 @@ _LEGACY_COMPONENT = re.compile(r"(\d+ | [a-z]+ | \.| -)", re.VERBOSE)
 _LEGACY_REPLACEMENTS = {"pre": "c", "preview": "c", "-": "final-", "rc": "c", "dev": "@"}
 
 # daxxl.models.gtnh_version.get_asset, for mods
-_SKIPPED_JAR_SUFFIXES = ("dev.jar", "sources.jar", "api.jar", "api2.jar", "javadoc.jar", "processor.jar",
-                         "forgePatches.jar")
+_SKIPPED_JAR_SUFFIXES = ("dev.jar", "dev-preshadow.jar", "predowngrade.jar", "deobf.jar", "lib.jar", "src.jar",
+                         "sources.jar", "api.jar", "api2.jar", "javadoc.jar", "processor.jar", "forgePatches.jar")
 
 
 def sanitize_filename(name: str) -> str:
     return _FORBIDDEN_FILENAME_CHARS.sub("_", name)
+
+
+def is_github(mod: dict[str, Any]) -> bool:
+    """daxxl.models.mod_info.GTNHModInfo.is_github, for a catalog entry"""
+    section = mod.get("legacy_section")
+    if section is not None:
+        return section == "github_mods"
+    return mod.get("auto_update") is not None
 
 
 def _legacy_parts(version: str) -> Iterator[str]:
@@ -61,9 +69,9 @@ def is_newer(tag: str, version: str) -> bool:
 
 
 def main_asset(release: dict[str, Any]) -> dict[str, Any] | None:
-    """The release asset the pack uses for a mod; the last one that qualifies, as in get_asset."""
+    """The release asset the pack uses for a mod. Like get_asset, refuses to choose between several."""
     is_dev = release["tag_name"].endswith("-dev")
-    found = None
+    found = []
     for asset in release.get("assets", []):
         name = asset["name"]
         if is_dev:
@@ -71,5 +79,7 @@ def main_asset(release: dict[str, Any]) -> dict[str, Any] | None:
             name = name.replace("-dev", "", 1)
         if not name.endswith(".jar") or name.endswith(_SKIPPED_JAR_SUFFIXES):
             continue
-        found = asset
-    return found
+        found.append(asset)
+    if len(found) > 1:
+        raise ValueError(f"release {release['tag_name']} has several mod jars: {', '.join(a['name'] for a in found)}")
+    return found[0] if found else None
